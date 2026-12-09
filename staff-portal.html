@@ -312,15 +312,25 @@ async function staffLogout() {
 
 // Authenticated fetch — adds Supabase JWT to all proxy/render requests
 async function authFetch(url, options = {}) {
-  // getSession() can wedge: bound it to 3s, then fall back to the signed-in session.
-  let token = currentSession?.access_token;
+  // getSession() can wedge: bound it to 3s, then fall back to the signed-in
+  // session - but never an expired one: refresh it first (also bounded).
+  const bounded = (p, ms) => Promise.race([p, new Promise(resolve => setTimeout(() => resolve(null), ms))]);
+  let token;
   try {
-    const session = await Promise.race([
-      sb.auth.getSession().then(r => r?.data?.session),
-      new Promise(resolve => setTimeout(() => resolve(null), 3000)),
-    ]);
-    token = session?.access_token || token;
-  } catch (_) { /* keep fallback token */ }
+    const session = await bounded(sb.auth.getSession().then(r => r?.data?.session), 3000);
+    token = session?.access_token;
+  } catch (_) { /* fall through to the signed-in session */ }
+  if (!token && currentSession?.access_token) {
+    const fresh = (currentSession.expires_at || 0) * 1000 > Date.now() + 60000;
+    if (fresh) {
+      token = currentSession.access_token;
+    } else {
+      try {
+        const r = await bounded(sb.auth.refreshSession().then(x => x?.data?.session), 4000);
+        token = r?.access_token;
+      } catch (_) { /* no usable token: send none */ }
+    }
+  }
   options.headers = options.headers || {};
   if (token) options.headers['Authorization'] = 'Bearer ' + token;
   return fetch(url, options);
