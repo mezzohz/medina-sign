@@ -312,8 +312,15 @@ async function staffLogout() {
 
 // Authenticated fetch — adds Supabase JWT to all proxy/render requests
 async function authFetch(url, options = {}) {
-  const { data: { session } } = await sb.auth.getSession();
-  const token = session?.access_token;
+  // getSession() can wedge: bound it to 3s, then fall back to the signed-in session.
+  let token = currentSession?.access_token;
+  try {
+    const session = await Promise.race([
+      sb.auth.getSession().then(r => r?.data?.session),
+      new Promise(resolve => setTimeout(() => resolve(null), 3000)),
+    ]);
+    token = session?.access_token || token;
+  } catch (_) { /* keep fallback token */ }
   options.headers = options.headers || {};
   if (token) options.headers['Authorization'] = 'Bearer ' + token;
   return fetch(url, options);
@@ -447,7 +454,7 @@ Return ONLY the JSON, nothing else.` }
   // the result line now, never swallowed.
   let photoWarn = '';
   try {
-    const photoResp = await fetch(RENDER_URL + '/extract-photo', {
+    const photoResp = await authFetch(RENDER_URL + '/extract-photo', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ pdf_base64: base64 })
@@ -532,7 +539,7 @@ async function fixMissingPhotos() {
       let bin = '';
       const CHUNK = 0x8000;
       for (let j = 0; j < arr.length; j += CHUNK) bin += String.fromCharCode.apply(null, arr.subarray(j, j + CHUNK));
-      const resp = await fetch(RENDER_URL + '/extract-photo', {
+      const resp = await authFetch(RENDER_URL + '/extract-photo', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ pdf_base64: btoa(bin) })
